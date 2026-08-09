@@ -157,7 +157,7 @@ ${arrivalInfo}
 }
 
 要求：
-1. 每天安排 3-5 个景点/活动，包含早中晚合理时间
+1. 每天安排 3-4 个景点/活动，包含早中晚合理时间
 2. 同一天的景点要地理位置相近，减少绕路
 3. lng/lat 必须是真实高德坐标（GCJ-02坐标系）
 4. 每个景点（除第一个外）都必须有 transport 字段，说明从上一个地点如何到达
@@ -196,7 +196,7 @@ app.post('/api/generate-itinerary', async (req, res) => {
           { role: 'user', content: prompt },
         ],
         temperature: 0.7,
-        max_tokens: 8000,
+        max_tokens: 6000,
         response_format: { type: 'json_object' },
       }),
     })

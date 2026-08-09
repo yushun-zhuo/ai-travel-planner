@@ -7,6 +7,8 @@ const AMAP_KEY = process.env.AMAP_WEB_KEY || process.env.VITE_AMAP_KEY || proces
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// 函数整体时间预算（毫秒）：必须在网关超时前主动返回，避免被强制终止
+const TOTAL_BUDGET_MS = 26000
 // POI 校准整体时间预算（毫秒），超时则回退使用 AI 输出的坐标，确保不触发网关超时
 const GEOCODE_BUDGET_MS = 4000
 
@@ -165,7 +167,7 @@ ${arrivalInfo}
 }
 
 要求：
-1. 每天安排 3-5 个景点/活动，包含早中晚合理时间
+1. 每天安排 3-4 个景点/活动，包含早中晚合理时间
 2. 同一天的景点要地理位置相近，减少绕路
 3. lng/lat 必须是真实高德坐标（GCJ-02坐标系）
 4. 每个景点（除第一个外）都必须有 transport 字段，说明从上一个地点如何到达
@@ -218,24 +220,41 @@ export default async (req, context) => {
 
     const prompt = buildPrompt({ destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation })
 
+    const startTime = Date.now()
+    // AI 调用预算：总预算 - POI 校准预算 - 1秒响应余量
+    const aiBudgetMs = TOTAL_BUDGET_MS - GEOCODE_BUDGET_MS - 1000
+    const aiController = new AbortController()
+    const aiTimer = setTimeout(() => aiController.abort(), aiBudgetMs)
+
     // 调用通义千问 API
-    const aiResponse = await fetch(DASHSCOPE_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: 'qwen-turbo',
-        messages: [
-          { role: 'system', content: '你是一个专业的中国旅行规划师，擅长根据用户偏好规划合理的旅行行程。你只输出JSON格式的结果。' },
-          { role: 'user', content: prompt },
-        ],
-        temperature: 0.7,
-        max_tokens: 8000,
-        response_format: { type: 'json_object' },
-      }),
-    })
+    let aiResponse
+    try {
+      aiResponse = await fetch(DASHSCOPE_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
+        },
+        body: JSON.stringify({
+          model: 'qwen-turbo',
+          messages: [
+            { role: 'system', content: '你是一个专业的中国旅行规划师，擅长根据用户偏好规划合理的旅行行程。你只输出JSON格式的结果。' },
+            { role: 'user', content: prompt },
+          ],
+          temperature: 0.7,
+          max_tokens: 6000,
+          response_format: { type: 'json_object' },
+        }),
+        signal: aiController.signal,
+      })
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        return jsonResponse({ error: 'AI 生成超时，请减少旅行天数或稍后重试' }, 504)
+      }
+      throw e
+    } finally {
+      clearTimeout(aiTimer)
+    }
 
     if (!aiResponse.ok) {
       const errText = await aiResponse.text()
@@ -261,9 +280,11 @@ export default async (req, context) => {
     }
 
     // 使用高德 POI 搜索校准景点坐标（带整体时间预算，超时回退 AI 坐标）
+    const elapsed = Date.now() - startTime
+    const geocodeBudget = Math.max(0, Math.min(GEOCODE_BUDGET_MS, TOTAL_BUDGET_MS - elapsed - 500))
     itinerary = await Promise.race([
       geocodeItinerary(itinerary),
-      delay(GEOCODE_BUDGET_MS).then(() => itinerary),
+      delay(geocodeBudget).then(() => itinerary),
     ])
 
     return jsonResponse(itinerary, 200)
