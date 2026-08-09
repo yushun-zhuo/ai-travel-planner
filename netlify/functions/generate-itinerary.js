@@ -154,29 +154,30 @@ ${arrivalInfo}
 12. 只输出 JSON`
 }
 
-export default async (req, res) => {
-  // 处理 CORS
-  res.setHeader('Access-Control-Allow-Origin', '*')
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS')
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+export default async (req, context) => {
+  const corsHeaders = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+  }
 
   if (req.method === 'OPTIONS') {
-    return res.status(200).end()
+    return new Response(null, { status: 200, headers: corsHeaders })
   }
 
   if (req.method !== 'POST') {
-    return res.status(405).json({ error: 'Method not allowed' })
+    return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders })
   }
 
   if (!DASHSCOPE_API_KEY) {
-    return res.status(500).json({ error: '未配置 DASHSCOPE_API_KEY，请在 Netlify 环境变量中设置' })
+    return Response.json({ error: '未配置 DASHSCOPE_API_KEY' }, { status: 500, headers: corsHeaders })
   }
 
   try {
-    const { destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation } = JSON.parse(req.body)
+    const { destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation } = await req.json()
 
     if (!destination || !days) {
-      return res.status(400).json({ error: '缺少必要参数：destination, days' })
+      return Response.json({ error: '缺少必要参数：destination, days' }, { status: 400, headers: corsHeaders })
     }
 
     const prompt = buildPrompt({ destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation })
@@ -203,14 +204,14 @@ export default async (req, res) => {
     if (!aiResponse.ok) {
       const errText = await aiResponse.text()
       console.error('DashScope API error:', errText)
-      return res.status(502).json({ error: 'AI 服务调用失败，请稍后重试' })
+      return Response.json({ error: 'AI 服务调用失败，请稍后重试' }, { status: 502, headers: corsHeaders })
     }
 
     const aiData = await aiResponse.json()
     const content = aiData.choices?.[0]?.message?.content
 
     if (!content) {
-      return res.status(502).json({ error: 'AI 未返回有效内容' })
+      return Response.json({ error: 'AI 未返回有效内容' }, { status: 502, headers: corsHeaders })
     }
 
     // 解析 JSON 结果
@@ -226,9 +227,9 @@ export default async (req, res) => {
     // 使用高德 POI 搜索校准景点坐标
     itinerary = await geocodeItinerary(itinerary)
 
-    return res.status(200).json(itinerary)
+    return Response.json(itinerary, { status: 200, headers: corsHeaders })
   } catch (err) {
     console.error('生成行程失败:', err)
-    return res.status(500).json({ error: err.message || '服务器内部错误' })
+    return Response.json({ error: err.message || '服务器内部错误' }, { status: 500, headers: corsHeaders })
   }
 }
