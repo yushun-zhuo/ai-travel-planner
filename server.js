@@ -18,6 +18,9 @@ const AMAP_KEY = process.env.AMAP_WEB_KEY || process.env.VITE_AMAP_KEY || proces
  */
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// POI 校准整体时间预算（毫秒），超时则回退使用 AI 输出的坐标
+const GEOCODE_BUDGET_MS = 6000
+
 async function geocodeSpot(spot, city) {
   if (!AMAP_KEY || !spot.name) return spot
   try {
@@ -217,8 +220,11 @@ app.post('/api/generate-itinerary', async (req, res) => {
       else throw new Error('无法解析 AI 返回的内容')
     }
 
-    // 使用高德 POI 搜索校准景点坐标
-    itinerary = await geocodeItinerary(itinerary)
+    // 使用高德 POI 搜索校准景点坐标（带整体时间预算，超时回退 AI 坐标）
+    itinerary = await Promise.race([
+      geocodeItinerary(itinerary),
+      delay(GEOCODE_BUDGET_MS).then(() => itinerary),
+    ])
 
     return res.json(itinerary)
   } catch (err) {
