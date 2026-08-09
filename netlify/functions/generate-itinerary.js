@@ -154,30 +154,42 @@ ${arrivalInfo}
 12. 只输出 JSON`
 }
 
-export default async (req, context) => {
-  const corsHeaders = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-  }
+// 工具函数：返回 JSON Response
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+    },
+  })
+}
 
+export default async (req, context) => {
   if (req.method === 'OPTIONS') {
-    return new Response(null, { status: 200, headers: corsHeaders })
+    return new Response(null, {
+      status: 200,
+      headers: {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Allow-Methods': 'POST, OPTIONS',
+        'Access-Control-Allow-Headers': 'Content-Type',
+      },
+    })
   }
 
   if (req.method !== 'POST') {
-    return Response.json({ error: 'Method not allowed' }, { status: 405, headers: corsHeaders })
+    return jsonResponse({ error: 'Method not allowed' }, 405)
   }
 
   if (!DASHSCOPE_API_KEY) {
-    return Response.json({ error: '未配置 DASHSCOPE_API_KEY' }, { status: 500, headers: corsHeaders })
+    return jsonResponse({ error: '未配置 DASHSCOPE_API_KEY' }, 500)
   }
 
   try {
     const { destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation } = await req.json()
 
     if (!destination || !days) {
-      return Response.json({ error: '缺少必要参数：destination, days' }, { status: 400, headers: corsHeaders })
+      return jsonResponse({ error: '缺少必要参数：destination, days' }, 400)
     }
 
     const prompt = buildPrompt({ destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation })
@@ -204,14 +216,14 @@ export default async (req, context) => {
     if (!aiResponse.ok) {
       const errText = await aiResponse.text()
       console.error('DashScope API error:', errText)
-      return Response.json({ error: 'AI 服务调用失败，请稍后重试' }, { status: 502, headers: corsHeaders })
+      return jsonResponse({ error: 'AI 服务调用失败，请稍后重试' }, 502)
     }
 
     const aiData = await aiResponse.json()
     const content = aiData.choices?.[0]?.message?.content
 
     if (!content) {
-      return Response.json({ error: 'AI 未返回有效内容' }, { status: 502, headers: corsHeaders })
+      return jsonResponse({ error: 'AI 未返回有效内容' }, 502)
     }
 
     // 解析 JSON 结果
@@ -227,9 +239,9 @@ export default async (req, context) => {
     // 使用高德 POI 搜索校准景点坐标
     itinerary = await geocodeItinerary(itinerary)
 
-    return Response.json(itinerary, { status: 200, headers: corsHeaders })
+    return jsonResponse(itinerary, 200)
   } catch (err) {
     console.error('生成行程失败:', err)
-    return Response.json({ error: err.message || '服务器内部错误' }, { status: 500, headers: corsHeaders })
+    return jsonResponse({ error: err.message || '服务器内部错误' }, 500)
   }
 }
