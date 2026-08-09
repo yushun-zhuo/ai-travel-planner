@@ -27,16 +27,14 @@ async function geocodeSpot(spot, city) {
 async function geocodeItinerary(itinerary) {
   if (!AMAP_KEY || !itinerary?.schedule) return itinerary
   const city = itinerary.destination
+
+  // 并行校准所有景点坐标，大幅缩短总耗时
   for (const day of itinerary.schedule) {
     if (day.spots) {
-      for (let i = 0; i < day.spots.length; i++) {
-        day.spots[i] = await geocodeSpot(day.spots[i], city)
-        await delay(200)
-      }
+      day.spots = await Promise.all(day.spots.map((spot) => geocodeSpot(spot, city)))
     }
     if (day.accommodation) {
       day.accommodation = await geocodeSpot(day.accommodation, city)
-      await delay(200)
     }
   }
   return itinerary
