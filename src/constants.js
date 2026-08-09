@@ -16,8 +16,8 @@ export const BUDGET_LEVELS = [
 ]
 
 // 天数选项
-// 天数选项（后端已改为流式输出，长行程不会触发网关超时）
-export const TRIP_DAYS = [2, 3, 4, 5, 6, 7]
+// 最多 5 天：受函数 50 秒运行时上限约束，7 天行程 AI 生成超时会失败
+export const TRIP_DAYS = [2, 3, 4, 5]
 
 // 热门目的地
 export const HOT_DESTINATIONS = [
