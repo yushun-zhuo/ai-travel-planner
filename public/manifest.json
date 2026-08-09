@@ -1,0 +1,16 @@
+{
+  "name": "AI旅行规划师",
+  "short_name": "旅行规划",
+  "description": "AI智能生成个性化旅行行程",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "/vite.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
