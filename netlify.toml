@@ -6,7 +6,8 @@
   node_bundler = "esbuild"
 
 [functions.generate-itinerary]
-  timeout = 120
+  timeout = 50
+  max_duration = 50
 
 [dev]
   command = "npm run dev"
