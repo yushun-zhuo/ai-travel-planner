@@ -7,8 +7,8 @@ const AMAP_KEY = process.env.AMAP_WEB_KEY || process.env.VITE_AMAP_KEY || proces
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// POI 校准整体时间预算（秒），超时则回退使用 AI 输出的坐标，确保不触发网关超时
-const GEOCODE_BUDGET_MS = 6000
+// POI 校准整体时间预算（毫秒），超时则回退使用 AI 输出的坐标，确保不触发网关超时
+const GEOCODE_BUDGET_MS = 4000
 
 // 带超时的 fetch，防止单个 POI 请求卡住整个函数
 async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {

@@ -19,7 +19,7 @@ const AMAP_KEY = process.env.AMAP_WEB_KEY || process.env.VITE_AMAP_KEY || proces
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
 // POI 校准整体时间预算（毫秒），超时则回退使用 AI 输出的坐标
-const GEOCODE_BUDGET_MS = 6000
+const GEOCODE_BUDGET_MS = 4000
 
 async function geocodeSpot(spot, city) {
   if (!AMAP_KEY || !spot.name) return spot
