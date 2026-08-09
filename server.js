@@ -124,10 +124,10 @@ ${arrivalInfo}
           "time": "09:00",
           "duration": "1.5小时",
           "type": "food|culture|outdoor|family|shopping|nightlife",
-          "description": "简短描述，50字以内",
+          "description": "简短描述，30字以内",
           "lng": 经度（数字，真实高德坐标）,
           "lat": 纬度（数字，真实高德坐标）,
-          "tips": "实用小贴士",
+          "tips": "一句话小贴士",
           "cost": "预估花费",
           "transport": {
             "mode": "地铁/公交/打车/步行/骑行（从上一个地点到此处的交通方式）",
@@ -139,7 +139,7 @@ ${arrivalInfo}
       ],
       "accommodation": {
         "name": "酒店/民宿名称（${destination}真实存在的住宿）",
-        "description": "位置和特点描述，如：位于春熙路商圈，步行可达多个景点",
+        "description": "位置和一句话特点描述",
         "lng": 经度,
         "lat": 纬度,
         "cost": "约XXX元/晚",
@@ -187,7 +187,7 @@ app.post('/api/generate-itinerary', async (req, res) => {
         'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
       },
       body: JSON.stringify({
-        model: 'qwen-plus',
+        model: 'qwen-turbo',
         messages: [
           { role: 'system', content: '你是一个专业的中国旅行规划师，擅长根据用户偏好规划合理的旅行行程。你只输出JSON格式的结果。' },
           { role: 'user', content: prompt },

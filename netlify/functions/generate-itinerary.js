@@ -7,12 +7,23 @@ const AMAP_KEY = process.env.AMAP_WEB_KEY || process.env.VITE_AMAP_KEY || proces
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
+// 带超时的 fetch，防止单个 POI 请求卡住整个函数
+async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    return await fetch(url, { ...options, signal: controller.signal })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 async function geocodeSpot(spot, city) {
   if (!AMAP_KEY || !spot.name) return spot
   try {
     const keyword = spot.name.includes(city) ? spot.name : `${city}${spot.name}`
     const url = `https://restapi.amap.com/v3/place/text?keywords=${encodeURIComponent(keyword)}&city=${encodeURIComponent(city)}&key=${AMAP_KEY}&output=json&offset=1`
-    const res = await fetch(url)
+    const res = await fetchWithTimeout(url, {}, 5000)
     const data = await res.json()
     if (data.status === '1' && data.pois?.length > 0) {
       const [lng, lat] = data.pois[0].location.split(',').map(Number)
@@ -29,12 +40,24 @@ async function geocodeItinerary(itinerary) {
   const city = itinerary.destination
 
   // 并行校准所有景点坐标，大幅缩短总耗时
+  const allTasks = []
   for (const day of itinerary.schedule) {
     if (day.spots) {
-      day.spots = await Promise.all(day.spots.map((spot) => geocodeSpot(spot, city)))
+      allTasks.push(...day.spots.map((spot) => geocodeSpot(spot, city)))
     }
     if (day.accommodation) {
-      day.accommodation = await geocodeSpot(day.accommodation, city)
+      allTasks.push(geocodeSpot(day.accommodation, city))
+    }
+  }
+  const results = await Promise.all(allTasks)
+  let idx = 0
+  for (const day of itinerary.schedule) {
+    if (day.spots) {
+      day.spots = results.slice(idx, idx + day.spots.length)
+      idx += day.spots.length
+    }
+    if (day.accommodation) {
+      day.accommodation = results[idx++]
     }
   }
   return itinerary
@@ -109,10 +132,10 @@ ${arrivalInfo}
           "time": "09:00",
           "duration": "1.5小时",
           "type": "food|culture|outdoor|family|shopping|nightlife",
-          "description": "简短描述，50字以内",
+          "description": "简短描述，30字以内",
           "lng": 经度（数字，真实高德坐标）,
           "lat": 纬度（数字，真实高德坐标）,
-          "tips": "实用小贴士",
+          "tips": "一句话小贴士",
           "cost": "预估花费",
           "transport": {
             "mode": "地铁/公交/打车/步行/骑行（从上一个地点到此处的交通方式）",
@@ -124,7 +147,7 @@ ${arrivalInfo}
       ],
       "accommodation": {
         "name": "酒店/民宿名称（${destination}真实存在的住宿）",
-        "description": "位置和特点描述，如：位于春熙路商圈，步行可达多个景点",
+        "description": "位置和一句话特点描述",
         "lng": 经度,
         "lat": 纬度,
         "cost": "约XXX元/晚",
@@ -200,7 +223,7 @@ export default async (req, context) => {
         'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
       },
       body: JSON.stringify({
-        model: 'qwen-plus',
+        model: 'qwen-turbo',
         messages: [
           { role: 'system', content: '你是一个专业的中国旅行规划师，擅长根据用户偏好规划合理的旅行行程。你只输出JSON格式的结果。' },
           { role: 'user', content: prompt },
