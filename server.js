@@ -46,17 +46,25 @@ async function geocodeItinerary(itinerary) {
   const city = itinerary.destination
   console.log(`\n🔍 开始校准景点坐标（城市: ${city}）...`)
 
-  // 串行执行，每个请求间隔 200ms，避免触发高德 QPS 限制
+  // 并行校准所有景点坐标，大幅缩短总耗时
+  const allTasks = []
   for (const day of itinerary.schedule) {
     if (day.spots) {
-      for (let i = 0; i < day.spots.length; i++) {
-        day.spots[i] = await geocodeSpot(day.spots[i], city)
-        await delay(200)
-      }
+      allTasks.push(...day.spots.map((spot) => geocodeSpot(spot, city)))
     }
     if (day.accommodation) {
-      day.accommodation = await geocodeSpot(day.accommodation, city)
-      await delay(200)
+      allTasks.push(geocodeSpot(day.accommodation, city))
+    }
+  }
+  const results = await Promise.all(allTasks)
+  let idx = 0
+  for (const day of itinerary.schedule) {
+    if (day.spots) {
+      day.spots = results.slice(idx, idx + day.spots.length)
+      idx += day.spots.length
+    }
+    if (day.accommodation) {
+      day.accommodation = results[idx++]
     }
   }
   console.log('✅ 景点坐标校准完成\n')
@@ -175,14 +183,21 @@ app.post('/api/generate-itinerary', async (req, res) => {
     return res.status(500).json({ error: '未配置 DASHSCOPE_API_KEY' })
   }
 
-  try {
-    const { destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation } = req.body
-    if (!destination || !days) {
-      return res.status(400).json({ error: '缺少必要参数' })
-    }
+  const { destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation } = req.body
+  if (!destination || !days) {
+    return res.status(400).json({ error: '缺少必要参数' })
+  }
 
+  // SSE 流式响应（与线上 Netlify Function 协议一致）
+  res.setHeader('Content-Type', 'text/event-stream')
+  res.setHeader('Cache-Control', 'no-cache')
+  res.setHeader('Connection', 'keep-alive')
+  const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`)
+
+  try {
     const prompt = buildPrompt({ destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation })
 
+    // 调用通义千问 API（流式）
     const aiResponse = await fetch(DASHSCOPE_API_URL, {
       method: 'POST',
       headers: {
@@ -197,19 +212,44 @@ app.post('/api/generate-itinerary', async (req, res) => {
         ],
         temperature: 0.7,
         max_tokens: 6000,
-        response_format: { type: 'json_object' },
+        stream: true,
       }),
     })
 
     if (!aiResponse.ok) {
       const errText = await aiResponse.text()
       console.error('DashScope API error:', errText)
-      return res.status(502).json({ error: 'AI 服务调用失败，请稍后重试' })
+      send({ error: 'AI 服务调用失败，请稍后重试' })
+      return res.end()
     }
 
-    const aiData = await aiResponse.json()
-    const content = aiData.choices?.[0]?.message?.content
-    if (!content) return res.status(502).json({ error: 'AI 未返回有效内容' })
+    // 透传 DashScope 的增量内容
+    const reader = aiResponse.body.getReader()
+    const decoder = new TextDecoder()
+    let buf = ''
+    let content = ''
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      const lines = buf.split('\n')
+      buf = lines.pop()
+      for (const line of lines) {
+        if (!line.startsWith('data:')) continue
+        const payload = line.slice(5).trim()
+        if (!payload || payload === '[DONE]') continue
+        try {
+          const chunk = JSON.parse(payload)
+          const delta = chunk.choices?.[0]?.delta?.content
+          if (delta) {
+            content += delta
+            send({ d: delta })
+          }
+        } catch {
+          // 忽略不完整的分片
+        }
+      }
+    }
 
     let itinerary
     try {
@@ -220,21 +260,30 @@ app.post('/api/generate-itinerary', async (req, res) => {
       else throw new Error('无法解析 AI 返回的内容')
     }
 
-    // 使用高德 POI 搜索校准景点坐标（带整体时间预算，超时回退 AI 坐标）
-    itinerary = await Promise.race([
-      geocodeItinerary(itinerary),
-      delay(GEOCODE_BUDGET_MS).then(() => itinerary),
-    ])
+    // POI 校准（期间发送心跳保持连接活跃）
+    const heartbeat = setInterval(() => send({ hb: 1 }), 2000)
+    try {
+      itinerary = await Promise.race([
+        geocodeItinerary(itinerary),
+        delay(GEOCODE_BUDGET_MS).then(() => itinerary),
+      ])
+    } finally {
+      clearInterval(heartbeat)
+    }
 
-    return res.json(itinerary)
+    send({ done: true, itinerary })
+    return res.end()
   } catch (err) {
     console.error('生成行程失败:', err)
-    return res.status(500).json({ error: err.message })
+    send({ error: err.message })
+    return res.end()
   }
 })
 
-app.listen(3001, () => {
-  console.log('✅ API 服务器已启动: http://localhost:3001')
+const PORT = process.env.PORT || 3001
+
+app.listen(PORT, () => {
+  console.log(`✅ API 服务器已启动: http://localhost:${PORT}`)
   console.log(`   DashScope Key: ${DASHSCOPE_API_KEY ? '已配置' : '❌ 未配置'}`)
   console.log(`   高德地图 Key: ${AMAP_KEY ? '已配置' : '❌ 未配置（坐标校准不可用）'}`)
 })

@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react'
+import { useState } from 'react'
 import TripForm from './components/TripForm'
 import Itinerary from './components/Itinerary'
 import MapView from './components/MapView'
@@ -70,26 +70,19 @@ export default function App() {
   const [view, setView] = useState('form')
   const [selectedDays, setSelectedDays] = useState([]) // 选中的天数，空数组=全选
   const [progress, setProgress] = useState(0)
-  const progressTimer = useRef(null)
 
   const handleSubmit = async (params) => {
     setLoading(true)
     setError(null)
     setProgress(0)
 
-    // 模拟进度：0→30% 快速，30→90% 渐慢
-    const startMs = Date.now()
-    progressTimer.current = setInterval(() => {
-      const elapsed = (Date.now() - startMs) / 1000
-      const p = elapsed < 3
-        ? elapsed * 10
-        : 30 + 60 * (1 - Math.exp(-(elapsed - 3) / 12))
-      setProgress(Math.min(Math.round(p), 90))
-    }, 200)
-
     try {
-      const result = await generateItinerary(params)
-      clearInterval(progressTimer.current)
+      // 真实进度：根据流式接收的字符数估算（压缩后每天约 1100 字符）
+      const estimatedChars = (params.days || 3) * 1100 + 500
+      const result = await generateItinerary(params, (receivedChars) => {
+        const p = Math.min(Math.round((receivedChars / estimatedChars) * 90), 90)
+        setProgress(p)
+      })
       setProgress(100)
       setItinerary(result)
       setView('result')
@@ -97,7 +90,6 @@ export default function App() {
       setSelectedDays(result.schedule?.map((d) => d.day) || [])
       setProgress(0)
     } catch (err) {
-      clearInterval(progressTimer.current)
       setProgress(0)
       setError(err.message || '生成行程失败，请稍后重试')
     } finally {
@@ -142,7 +134,6 @@ export default function App() {
   }
 
   const handleReset = () => {
-    clearInterval(progressTimer.current)
     setView('form')
     setItinerary(null)
     setActiveSpotIndex(-1)

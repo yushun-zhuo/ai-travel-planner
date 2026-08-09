@@ -1,20 +1,58 @@
 /**
- * 调用通义千问 API 生成旅行行程
- * 使用 DashScope 兼容 OpenAI 的接口格式
+ * 调用后端接口生成旅行行程（SSE 流式）
+ * 边生成边接收增量内容，onProgress 回调接收已接收字符数用于真实进度展示
  */
-export async function generateItinerary({ destination, days, budget, preferences }) {
+export async function generateItinerary(params, onProgress) {
   const response = await fetch('/api/generate-itinerary', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ destination, days, budget, preferences }),
+    body: JSON.stringify(params),
   })
 
-  if (!response.ok) {
+  const contentType = response.headers.get('content-type') || ''
+
+  // 非流式响应（错误情况）：保持原有处理
+  if (!response.ok || contentType.includes('application/json')) {
     const err = await response.json().catch(() => ({}))
-    throw new Error(err.error || `请求失败 (${response.status})`)
+    if (!response.ok) throw new Error(err.error || `请求失败 (${response.status})`)
+    return err
   }
 
-  return response.json()
+  // SSE 流式响应：逐块读取并解析
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let received = 0
+  let result = null
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    const events = buffer.split('\n\n')
+    buffer = events.pop()
+    for (const event of events) {
+      const line = event.replace(/^data: /, '').trim()
+      if (!line) continue
+      let evt
+      try {
+        evt = JSON.parse(line)
+      } catch {
+        continue
+      }
+      if (evt.error) throw new Error(evt.error)
+      if (evt.done) {
+        result = evt.itinerary
+      } else if (evt.d) {
+        received += evt.d.length
+        onProgress?.(received)
+      }
+      // evt.hb 为心跳包，忽略
+    }
+  }
+
+  if (!result) throw new Error('未收到完整行程数据，请重试')
+  return result
 }
 
 /**

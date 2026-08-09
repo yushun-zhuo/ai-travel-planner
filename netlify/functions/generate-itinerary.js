@@ -1,5 +1,6 @@
-// Netlify Function: 调用通义千问生成旅行行程
+// Netlify Function: 调用通义千问生成旅行行程（SSE 流式输出）
 // 使用 DashScope 兼容 OpenAI 的接口格式
+// 流式输出可持续向网关发送数据，从根本上避免 Inactivity Timeout
 
 const DASHSCOPE_API_KEY = process.env.DASHSCOPE_API_KEY
 const DASHSCOPE_API_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions'
@@ -7,10 +8,8 @@ const AMAP_KEY = process.env.AMAP_WEB_KEY || process.env.VITE_AMAP_KEY || proces
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// 函数整体时间预算（毫秒）：必须在网关超时前主动返回，避免被强制终止
-const TOTAL_BUDGET_MS = 26000
-// POI 校准整体时间预算（毫秒），超时则回退使用 AI 输出的坐标，确保不触发网关超时
-const GEOCODE_BUDGET_MS = 4000
+// POI 校准时间预算（毫秒），超时则回退使用 AI 输出的坐标
+const GEOCODE_BUDGET_MS = 8000
 
 // 带超时的 fetch，防止单个 POI 请求卡住整个函数
 async function fetchWithTimeout(url, options = {}, timeoutMs = 5000) {
@@ -180,12 +179,6 @@ ${arrivalInfo}
 12. 只输出 JSON`
 }
 
-// 精简版 Prompt：输出量约为完整版一半，用于完整生成超时后的快速重试
-function buildCompactPrompt({ destination, days, preferences, specialRequests }) {
-  const prefText = preferences?.length ? preferences.join('、') : '综合'
-  return `规划「${destination}${days}天旅行，偏好：${prefText}。${specialRequests ? `要求：${specialRequests}。` : ''}直接输出JSON，格式：{"title":"标题","destination":"${destination}","days":${days},"schedule":[{"day":1,"title":"主题","spots":[{"name":"真实景点名","time":"09:00","duration":"1.5小时","type":"culture","description":"15字内","lng":经度,"lat":纬度,"tips":"10字内","cost":"花费","transport":{"mode":"地铁","duration":"约15分钟","description":"10字内"}}],"accommodation":{"name":"真实酒店名","description":"10字内","lng":经度,"lat":纬度,"cost":"约300元/晚"}}]}。每天3个景点，坐标用真实高德GCJ-02值，只输出JSON。`
-}
-
 // 工具函数：返回 JSON Response
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -226,77 +219,111 @@ export default async (req, context) => {
 
     const prompt = buildPrompt({ destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation })
 
-    const startTime = Date.now()
-    const remainingBudget = () => TOTAL_BUDGET_MS - (Date.now() - startTime) - GEOCODE_BUDGET_MS - 500
+    const encoder = new TextEncoder()
+    const sse = (obj) => encoder.encode(`data: ${JSON.stringify(obj)}\n\n`)
 
-    // 带超时的 AI 调用
-    const callAI = async (content, budgetMs) => {
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), budgetMs)
-      try {
-        const res = await fetch(DASHSCOPE_API_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
-          },
-          body: JSON.stringify({
-            model: 'qwen-turbo',
-            messages: [
-              { role: 'system', content: '你是一个专业的中国旅行规划师，擅长根据用户偏好规划合理的旅行行程。你只输出JSON格式的结果。' },
-              { role: 'user', content },
-            ],
-            temperature: 0.7,
-            max_tokens: 6000,
-            response_format: { type: 'json_object' },
-          }),
-          signal: controller.signal,
-        })
-        if (!res.ok) {
-          const errText = await res.text()
-          console.error('DashScope API error:', errText)
-          return null
+    // SSE 流式响应：边生成边推送，网关不会触发 Inactivity Timeout
+    const stream = new ReadableStream({
+      async start(controller) {
+        try {
+          // 调用通义千问 API（流式）
+          const aiResponse = await fetch(DASHSCOPE_API_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
+            },
+            body: JSON.stringify({
+              model: 'qwen-turbo',
+              messages: [
+                { role: 'system', content: '你是一个专业的中国旅行规划师，擅长根据用户偏好规划合理的旅行行程。你只输出JSON格式的结果。' },
+                { role: 'user', content: prompt },
+              ],
+              temperature: 0.7,
+              max_tokens: 6000,
+              stream: true,
+            }),
+          })
+
+          if (!aiResponse.ok) {
+            const errText = await aiResponse.text()
+            console.error('DashScope API error:', errText)
+            controller.enqueue(sse({ error: 'AI 服务调用失败，请稍后重试' }))
+            controller.close()
+            return
+          }
+
+          // 透传 DashScope 的增量内容
+          const reader = aiResponse.body.getReader()
+          const decoder = new TextDecoder()
+          let buf = ''
+          let content = ''
+          while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buf += decoder.decode(value, { stream: true })
+            const lines = buf.split('\n')
+            buf = lines.pop()
+            for (const line of lines) {
+              if (!line.startsWith('data:')) continue
+              const payload = line.slice(5).trim()
+              if (!payload || payload === '[DONE]') continue
+              try {
+                const chunk = JSON.parse(payload)
+                const delta = chunk.choices?.[0]?.delta?.content
+                if (delta) {
+                  content += delta
+                  controller.enqueue(sse({ d: delta }))
+                }
+              } catch {
+                // 忽略不完整的分片
+              }
+            }
+          }
+
+          // 解析 JSON 结果
+          let itinerary
+          try {
+            itinerary = JSON.parse(content)
+          } catch {
+            const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/)
+            if (jsonMatch) itinerary = JSON.parse(jsonMatch[1])
+            else throw new Error('无法解析 AI 返回的内容')
+          }
+
+          // POI 校准（带时间预算，期间发送心跳保持连接活跃）
+          const heartbeat = setInterval(() => {
+            try { controller.enqueue(sse({ hb: 1 })) } catch {}
+          }, 2000)
+          try {
+            itinerary = await Promise.race([
+              geocodeItinerary(itinerary),
+              delay(GEOCODE_BUDGET_MS).then(() => itinerary),
+            ])
+          } finally {
+            clearInterval(heartbeat)
+          }
+
+          controller.enqueue(sse({ done: true, itinerary }))
+          controller.close()
+        } catch (err) {
+          console.error('生成行程失败:', err)
+          try {
+            controller.enqueue(sse({ error: err.message || '服务器内部错误' }))
+          } catch {}
+          controller.close()
         }
-        const data = await res.json()
-        return data.choices?.[0]?.message?.content || null
-      } catch (e) {
-        if (e.name === 'AbortError') return null
-        throw e
-      } finally {
-        clearTimeout(timer)
-      }
-    }
+      },
+    })
 
-    // 两级策略：先试完整版（14秒预算），超时则用精简版重试剩余预算
-    let content = await callAI(prompt, Math.min(14000, remainingBudget()))
-    if (!content && remainingBudget() > 5000) {
-      console.log('完整版生成超时，使用精简版重试')
-      content = await callAI(buildCompactPrompt({ destination, days, preferences, specialRequests }), remainingBudget())
-    }
-
-    if (!content) {
-      return jsonResponse({ error: 'AI 生成超时，请减少旅行天数或稍后重试' }, 504)
-    }
-
-    // 解析 JSON 结果
-    let itinerary
-    try {
-      itinerary = JSON.parse(content)
-    } catch {
-      const jsonMatch = content.match(/```(?:json)?\s*([\s\S]*?)```/)
-      if (jsonMatch) itinerary = JSON.parse(jsonMatch[1])
-      else throw new Error('无法解析 AI 返回的内容')
-    }
-
-    // 使用高德 POI 搜索校准景点坐标（带整体时间预算，超时回退 AI 坐标）
-    const elapsed = Date.now() - startTime
-    const geocodeBudget = Math.max(0, Math.min(GEOCODE_BUDGET_MS, TOTAL_BUDGET_MS - elapsed - 500))
-    itinerary = await Promise.race([
-      geocodeItinerary(itinerary),
-      delay(geocodeBudget).then(() => itinerary),
-    ])
-
-    return jsonResponse(itinerary, 200)
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache',
+        'Connection': 'keep-alive',
+        'Access-Control-Allow-Origin': '*',
+      },
+    })
   } catch (err) {
     console.error('生成行程失败:', err)
     return jsonResponse({ error: err.message || '服务器内部错误' }, 500)
