@@ -71,6 +71,31 @@ export default function App() {
   const [selectedDays, setSelectedDays] = useState([]) // 选中的天数，空数组=全选
   const [progress, setProgress] = useState(0)
 
+  // 合并后端校准后的坐标（按名称匹配，保留用户已做的排序调整）
+  const mergeCoords = (prev, updated) => {
+    if (!prev?.schedule || !updated?.schedule) return prev
+    const coordMap = new Map()
+    for (const day of updated.schedule) {
+      for (const s of day.spots || []) {
+        if (s.lng && s.lat) coordMap.set(s.name, { lng: s.lng, lat: s.lat })
+      }
+      if (day.accommodation?.lng && day.accommodation?.lat) {
+        coordMap.set(day.accommodation.name, { lng: day.accommodation.lng, lat: day.accommodation.lat })
+      }
+    }
+    return {
+      ...prev,
+      schedule: prev.schedule.map((day) => ({
+        ...day,
+        spots: day.spots?.map((s) => (coordMap.has(s.name) ? { ...s, ...coordMap.get(s.name) } : s)),
+        accommodation:
+          day.accommodation && coordMap.has(day.accommodation.name)
+            ? { ...day.accommodation, ...coordMap.get(day.accommodation.name) }
+            : day.accommodation,
+      })),
+    }
+  }
+
   const handleSubmit = async (params) => {
     setLoading(true)
     setError(null)
@@ -79,10 +104,14 @@ export default function App() {
     try {
       // 真实进度：根据流式接收的字符数估算（压缩后每天约 1100 字符）
       const estimatedChars = (params.days || 3) * 1100 + 500
-      const result = await generateItinerary(params, (receivedChars) => {
-        const p = Math.min(Math.round((receivedChars / estimatedChars) * 90), 90)
-        setProgress(p)
-      })
+      const result = await generateItinerary(
+        params,
+        (receivedChars) => {
+          const p = Math.min(Math.round((receivedChars / estimatedChars) * 90), 90)
+          setProgress(p)
+        },
+        (updated) => setItinerary((prev) => mergeCoords(prev, updated))
+      )
       setProgress(100)
       setItinerary(result)
       setView('result')

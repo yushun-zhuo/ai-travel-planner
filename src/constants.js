@@ -16,8 +16,8 @@ export const BUDGET_LEVELS = [
 ]
 
 // 天数选项
-// 最多 5 天：受 Serverless 函数 30 秒网关超时限制，天数越多 AI 生成越慢
-export const TRIP_DAYS = [2, 3, 4, 5]
+// 天数选项（后端已改为流式输出，长行程不会触发网关超时）
+export const TRIP_DAYS = [2, 3, 4, 5, 6, 7]
 
 // 热门目的地
 export const HOT_DESTINATIONS = [

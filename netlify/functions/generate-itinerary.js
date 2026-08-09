@@ -8,7 +8,7 @@ const AMAP_KEY = process.env.AMAP_WEB_KEY || process.env.VITE_AMAP_KEY || proces
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms))
 
-// POI 校准时间预算（毫秒），超时则回退使用 AI 输出的坐标
+// POI 校准时间预算（毫秒）：校准期间连接已靠 done 事件保底，超时直接结束流
 const GEOCODE_BUDGET_MS = 8000
 
 // 带超时的 fetch，防止单个 POI 请求卡住整个函数
@@ -291,20 +291,25 @@ export default async (req, context) => {
             else throw new Error('无法解析 AI 返回的内容')
           }
 
+          // 先推送完整行程（AI 坐标）保证前端可用，再校准坐标推送更新
+          controller.enqueue(sse({ done: true, itinerary }))
+
           // POI 校准（带时间预算，期间发送心跳保持连接活跃）
           const heartbeat = setInterval(() => {
             try { controller.enqueue(sse({ hb: 1 })) } catch {}
           }, 2000)
           try {
-            itinerary = await Promise.race([
-              geocodeItinerary(itinerary),
-              delay(GEOCODE_BUDGET_MS).then(() => itinerary),
+            const geocoded = await Promise.race([
+              geocodeItinerary(JSON.parse(JSON.stringify(itinerary))),
+              delay(GEOCODE_BUDGET_MS).then(() => null),
             ])
+            if (geocoded) {
+              controller.enqueue(sse({ update: true, itinerary: geocoded }))
+            }
           } finally {
             clearInterval(heartbeat)
           }
 
-          controller.enqueue(sse({ done: true, itinerary }))
           controller.close()
         } catch (err) {
           console.error('生成行程失败:', err)
