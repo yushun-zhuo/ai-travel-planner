@@ -2,6 +2,12 @@
   command = "npm run build"
   publish = "dist"
 
+[functions]
+  node_bundler = "esbuild"
+
+[functions.generate-itinerary]
+  timeout = 120
+
 [dev]
   command = "npm run dev"
   port = 5173
