@@ -180,6 +180,12 @@ ${arrivalInfo}
 12. 只输出 JSON`
 }
 
+// 精简版 Prompt：输出量约为完整版一半，用于完整生成超时后的快速重试
+function buildCompactPrompt({ destination, days, preferences, specialRequests }) {
+  const prefText = preferences?.length ? preferences.join('、') : '综合'
+  return `规划「${destination}${days}天旅行，偏好：${prefText}。${specialRequests ? `要求：${specialRequests}。` : ''}直接输出JSON，格式：{"title":"标题","destination":"${destination}","days":${days},"schedule":[{"day":1,"title":"主题","spots":[{"name":"真实景点名","time":"09:00","duration":"1.5小时","type":"culture","description":"15字内","lng":经度,"lat":纬度,"tips":"10字内","cost":"花费","transport":{"mode":"地铁","duration":"约15分钟","description":"10字内"}}],"accommodation":{"name":"真实酒店名","description":"10字内","lng":经度,"lat":纬度,"cost":"约300元/晚"}}]}。每天3个景点，坐标用真实高德GCJ-02值，只输出JSON。`
+}
+
 // 工具函数：返回 JSON Response
 function jsonResponse(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -221,52 +227,55 @@ export default async (req, context) => {
     const prompt = buildPrompt({ destination, days, budget, preferences, origin, travelers, specialRequests, arrivalTime, arrivalStation })
 
     const startTime = Date.now()
-    // AI 调用预算：总预算 - POI 校准预算 - 1秒响应余量
-    const aiBudgetMs = TOTAL_BUDGET_MS - GEOCODE_BUDGET_MS - 1000
-    const aiController = new AbortController()
-    const aiTimer = setTimeout(() => aiController.abort(), aiBudgetMs)
+    const remainingBudget = () => TOTAL_BUDGET_MS - (Date.now() - startTime) - GEOCODE_BUDGET_MS - 500
 
-    // 调用通义千问 API
-    let aiResponse
-    try {
-      aiResponse = await fetch(DASHSCOPE_API_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
-        },
-        body: JSON.stringify({
-          model: 'qwen-turbo',
-          messages: [
-            { role: 'system', content: '你是一个专业的中国旅行规划师，擅长根据用户偏好规划合理的旅行行程。你只输出JSON格式的结果。' },
-            { role: 'user', content: prompt },
-          ],
-          temperature: 0.7,
-          max_tokens: 6000,
-          response_format: { type: 'json_object' },
-        }),
-        signal: aiController.signal,
-      })
-    } catch (e) {
-      if (e.name === 'AbortError') {
-        return jsonResponse({ error: 'AI 生成超时，请减少旅行天数或稍后重试' }, 504)
+    // 带超时的 AI 调用
+    const callAI = async (content, budgetMs) => {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), budgetMs)
+      try {
+        const res = await fetch(DASHSCOPE_API_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${DASHSCOPE_API_KEY}`,
+          },
+          body: JSON.stringify({
+            model: 'qwen-turbo',
+            messages: [
+              { role: 'system', content: '你是一个专业的中国旅行规划师，擅长根据用户偏好规划合理的旅行行程。你只输出JSON格式的结果。' },
+              { role: 'user', content },
+            ],
+            temperature: 0.7,
+            max_tokens: 6000,
+            response_format: { type: 'json_object' },
+          }),
+          signal: controller.signal,
+        })
+        if (!res.ok) {
+          const errText = await res.text()
+          console.error('DashScope API error:', errText)
+          return null
+        }
+        const data = await res.json()
+        return data.choices?.[0]?.message?.content || null
+      } catch (e) {
+        if (e.name === 'AbortError') return null
+        throw e
+      } finally {
+        clearTimeout(timer)
       }
-      throw e
-    } finally {
-      clearTimeout(aiTimer)
     }
 
-    if (!aiResponse.ok) {
-      const errText = await aiResponse.text()
-      console.error('DashScope API error:', errText)
-      return jsonResponse({ error: 'AI 服务调用失败，请稍后重试' }, 502)
+    // 两级策略：先试完整版（14秒预算），超时则用精简版重试剩余预算
+    let content = await callAI(prompt, Math.min(14000, remainingBudget()))
+    if (!content && remainingBudget() > 5000) {
+      console.log('完整版生成超时，使用精简版重试')
+      content = await callAI(buildCompactPrompt({ destination, days, preferences, specialRequests }), remainingBudget())
     }
-
-    const aiData = await aiResponse.json()
-    const content = aiData.choices?.[0]?.message?.content
 
     if (!content) {
-      return jsonResponse({ error: 'AI 未返回有效内容' }, 502)
+      return jsonResponse({ error: 'AI 生成超时，请减少旅行天数或稍后重试' }, 504)
     }
 
     // 解析 JSON 结果
