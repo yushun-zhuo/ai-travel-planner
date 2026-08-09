@@ -113,42 +113,42 @@ ${arrivalInfo}
   "budget": "${budget}",
   "preferences": ${JSON.stringify(preferences)},
   "transport_to_destination": {
-    "mode": "高铁/飞机/自驾/大巴（推荐从出发地到目的地的主要交通方式）",
-    "description": "简要描述，如：上海虹桥→成都东站，约12小时，二等座约800元",
-    "tips": "购票建议或注意事项"
+    "mode": "高铁/飞机/自驾/大巴",
+    "description": "简要描述，含耗时和价格",
+    "tips": "一句话购票建议"
   },
   "schedule": [
     {
       "day": 1,
-      "title": "当天的主题（简短有创意）",
+      "title": "当天主题（8字以内）",
       "spots": [
         {
           "name": "景点名称（必须是${destination}真实存在的景点/餐厅/地点）",
           "time": "09:00",
           "duration": "1.5小时",
           "type": "food|culture|outdoor|family|shopping|nightlife",
-          "description": "简短描述，30字以内",
+          "description": "20字以内描述",
           "lng": 经度（数字，真实高德坐标）,
           "lat": 纬度（数字，真实高德坐标）,
-          "tips": "一句话小贴士",
+          "tips": "10字以内小贴士",
           "cost": "预估花费",
           "transport": {
-            "mode": "地铁/公交/打车/步行/骑行（从上一个地点到此处的交通方式）",
+            "mode": "地铁/公交/打车/步行/骑行",
             "duration": "约XX分钟",
-            "cost": "约X元（如适用）",
-            "description": "具体路线提示，如：地铁2号线春熙路站→天府广场站"
+            "cost": "约X元",
+            "description": "15字以内路线提示"
           }
         }
       ],
       "accommodation": {
-        "name": "酒店/民宿名称（${destination}真实存在的住宿）",
-        "description": "位置和一句话特点描述",
+        "name": "酒店/民宿名称（${destination}真实存在）",
+        "description": "15字以内位置特点",
         "lng": 经度,
         "lat": 纬度,
         "cost": "约XXX元/晚",
-        "tips": "入住建议",
+        "tips": "10字以内入住建议",
         "transport": {
-          "mode": "打车/地铁/步行（从最后一个景点到酒店）",
+          "mode": "打车/地铁/步行",
           "duration": "约XX分钟"
         }
       }
@@ -157,7 +157,7 @@ ${arrivalInfo}
 }
 
 要求：
-1. 每天安排 3-4 个景点/活动，包含早中晚合理时间
+1. 每天安排 3-4 个景点/活动（含午晚餐推荐），严格控制文本长度
 2. 同一天的景点要地理位置相近，减少绕路
 3. lng/lat 必须是真实高德坐标（GCJ-02坐标系）
 4. 每个景点（除第一个外）都必须有 transport 字段，说明从上一个地点如何到达
